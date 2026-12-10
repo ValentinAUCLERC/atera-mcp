@@ -177,6 +177,20 @@ describe("MCP server", () => {
     });
   });
 
+  it("add_ticket_comment escapes <, > and & so Atera keeps the whole text", async () => {
+    const { client, calls } = await connect(
+      { ATERA_ACCESS: "write", ATERA_TECHNICIAN_EMAIL: "bot@example.com" },
+      () => undefined,
+    );
+    await call(client, "add_ticket_comment", {
+      ticketId: 5,
+      comment: "Run Test-NetConnection <server> -Port 1433 & check.\nThen R&D -> done.",
+    });
+    expect(calls[0]!.body).toMatchObject({
+      CommentText: "Run Test-NetConnection &lt;server&gt; -Port 1433 &amp; check.\nThen R&amp;D -&gt; done.",
+    });
+  });
+
   it("add_ticket_comment refuses to call Atera without any author", async () => {
     const { client, calls } = await connect({ ATERA_ACCESS: "write" }, () => undefined);
     const res = await call(client, "add_ticket_comment", { ticketId: 5, comment: "x" });
@@ -257,6 +271,52 @@ describe("MCP server", () => {
     const empty = await call(client, "update_ticket", { ticketId: 8 });
     expect(empty.isError).toBe(true);
     expect(calls).toHaveLength(1);
+  });
+
+  it("create_ticket escapes the description", async () => {
+    const { client, calls } = await connect({ ATERA_ACCESS: "write" }, () => ({ ActionID: 1 }));
+    await call(client, "create_ticket", { TicketTitle: "VPN", Description: "Ping <IP> & retry", EndUserID: 3 });
+    expect(calls[0]!.body).toEqual({ TicketTitle: "VPN", Description: "Ping &lt;IP&gt; &amp; retry", EndUserID: 3 });
+  });
+
+  it("list_ticket_comments returns the whole text of each comment, readable", async () => {
+    const long = "word ".repeat(400); // 2000 chars: well over the 300-char summary cap
+    const { client } = await connect({}, () => ({
+      items: [
+        {
+          Date: "2026-12-10T08:39:07Z",
+          FirstName: "Bot",
+          IsInternal: true,
+          Comment: `Start\n\r\n\r\n\r\n\rTest-NetConnection &lt;server&gt; &amp;amp;&nbsp;end ${long}`,
+          TicketID: 5,
+        },
+      ],
+      page: 1,
+      totalPages: 1,
+    }));
+    const { data } = await call(client, "list_ticket_comments", { ticketId: 5 });
+    const comment = data.items[0].Comment as string;
+    expect(comment.startsWith("Start\n\nTest-NetConnection <server> &amp; end word")).toBe(true);
+    expect(comment.endsWith("word")).toBe(true);
+    expect(comment).not.toContain("…");
+    expect(data.items[0]).not.toHaveProperty("TicketID");
+  });
+
+  it("list_ticket_comments cuts a huge comment and says so", async () => {
+    const { client } = await connect({}, () => ({ items: [{ Comment: "x".repeat(20_000) }], page: 1, totalPages: 1 }));
+    const { data } = await call(client, "list_ticket_comments", { ticketId: 5, full: true });
+    expect(data.items[0].Comment).toMatch(/^x{8000}… \[cut: 8000 of 20000 characters shown\]$/);
+  });
+
+  it("get_ticket returns comment fields readable and whole", async () => {
+    const { client } = await connect({}, () => ({
+      TicketID: 5,
+      FirstComment: "Hello&nbsp;?\n\r\n\rI can&#39;t connect to &lt;srv&gt;",
+      TicketTitle: "a &lt;b&gt; c",
+    }));
+    const { data } = await call(client, "get_ticket", { ticketId: 5 });
+    expect(data.FirstComment).toBe("Hello ?\n\nI can't connect to <srv>");
+    expect(data.TicketTitle).toBe("a &lt;b&gt; c");
   });
 
   it("create_ticket requires an end user", async () => {

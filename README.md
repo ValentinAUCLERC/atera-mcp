@@ -88,7 +88,7 @@ Access: **R** read, **W** write (create/update), **D** delete. W tools need `ATE
 | tickets | `list_tickets` | R | Tickets by status and/or customer (summary) |
 | tickets | `list_modified_tickets` | R | Tickets modified since a date, or whose status changed |
 | tickets | `get_ticket` | R | Full ticket: description, last comments, SLA |
-| tickets | `list_ticket_comments` | R | Ticket conversation |
+| tickets | `list_ticket_comments` | R | Ticket conversation, full text of each comment |
 | tickets | `get_ticket_work_hours` | R | Billable / non-billable time, optionally each entry |
 | tickets | `list_ticket_attachments` | R | Ticket attachments |
 | tickets | `create_ticket` | W | Create a ticket for a contact (ID or email) |
@@ -196,6 +196,8 @@ The index lives in the MCP process: the server must stay up for periodic syncs t
 
 - Atera allows about 700 requests per minute per account. `find_*` tools cost one request per scanned page (10 by default, 40 max). The index sync stays under `ATERA_SYNC_RPM`.
 - Updates use Atera's partial update endpoints: only the fields you pass are sent.
+- Atera stores comment and description text as HTML. An unescaped `<word>` (a placeholder such as `<server>`) is taken for a tag that never closes, and Atera silently drops it and everything after it. `add_ticket_comment` and `create_ticket` therefore treat their text as plain text and escape `<`, `>` and `&`; line breaks are kept.
+- Comment text is returned readable: entities decoded, Atera's `\n\r` line ends turned into `\n`, blank runs collapsed. `list_ticket_comments` returns each comment in full up to 8,000 characters (longer ones end with a `[cut: …]` marker); `get_ticket` returns its comment fields whole.
 - The API key never appears in tool results or logs. Logs go to stderr (stdout is the MCP channel).
 - Endpoints and payloads follow Atera's published Swagger for API v3. The spec is public: the developer portal (https://api.atera.com/devportal) loads it from `https://api.atera.com/proxy/publicapi/v3/openapi`. If a write misbehaves on your account, please open an issue with the error envelope.
 
