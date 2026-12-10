@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AteraApiError } from "../client.js";
-import { compact, definedOnly, listPage } from "../format.js";
+import { compact, definedOnly, listPage, summarize } from "../format.js";
+import { fromAteraText, readableComment, toAteraText } from "../text.js";
 import {
   type ToolContext,
   defineTool,
@@ -36,6 +37,12 @@ export const TICKET_SUMMARY = [
 ] as const;
 
 const COMMENT_FIELDS = ["Date", "FirstName", "LastName", "Email", "IsInternal", "Comment", "EndUserID", "TechnicianContactID"] as const;
+
+/** Comment text is what list_ticket_comments is for: never cut it to the summary size. */
+const COMMENT_TEXT = new Set(["Comment"]);
+
+/** Comment fields of a ticket record, returned in full by get_ticket. */
+const TICKET_TEXT_FIELDS = ["FirstComment", "LastEndUserComment", "LastTechnicianComment"] as const;
 
 const TIME_ENTRY_FIELDS = [
   "WorkHoursID",
@@ -120,19 +127,33 @@ export const ticketTools = [
       ticketId: id("Ticket"),
       includeRelations: z.boolean().optional(),
     },
-    handler: async (args, client) =>
-      compact(await client.get(`/tickets/${args.ticketId}`, { includeRelations: args.includeRelations })),
+    handler: async (args, client) => {
+      const ticket = compact(await client.get(`/tickets/${args.ticketId}`, { includeRelations: args.includeRelations }));
+      if (ticket === null || typeof ticket !== "object") return ticket;
+      const out = { ...(ticket as Record<string, unknown>) };
+      for (const field of TICKET_TEXT_FIELDS) {
+        const v = out[field];
+        if (typeof v === "string") out[field] = fromAteraText(v);
+      }
+      return out;
+    },
   }),
 
   defineTool({
     name: "list_ticket_comments",
     title: "List ticket comments",
-    description: "Conversation of a ticket: author, date, internal flag and text of each comment.",
+    description: "Conversation of a ticket: author, date, internal flag and full text of each comment.",
     toolset: "tickets",
     access: "read",
     input: { ticketId: id("Ticket"), ...pagination },
-    handler: (args, client) =>
-      listPage(client, `/tickets/${args.ticketId}/comments`, args, COMMENT_FIELDS),
+    handler: async (args, client) => {
+      const page = await listPage(client, `/tickets/${args.ticketId}/comments`, { ...args, full: true }, COMMENT_FIELDS);
+      const items = page.items.map((raw) => {
+        const item = (args.full ? raw : summarize(raw, COMMENT_FIELDS, COMMENT_TEXT)) as Record<string, unknown>;
+        return typeof item.Comment === "string" ? { ...item, Comment: readableComment(item.Comment) } : item;
+      });
+      return { ...page, items };
+    },
   }),
 
   defineTool({
@@ -180,7 +201,7 @@ export const ticketTools = [
     access: "write",
     input: {
       TicketTitle: z.string().min(1).describe("Ticket title"),
-      Description: z.string().min(1).describe("Ticket description (first comment)"),
+      Description: z.string().min(1).describe("Ticket description (first comment), plain text"),
       EndUserID: z.number().int().positive().optional().describe("Existing contact ID"),
       EndUserEmail: z.string().email().optional(),
       EndUserFirstName: z.string().optional(),
@@ -197,7 +218,7 @@ export const ticketTools = [
       if (args.EndUserID === undefined && args.EndUserEmail === undefined) {
         throw new Error("Provide EndUserID or EndUserEmail to identify who the ticket is for.");
       }
-      const result = await client.post("/tickets", definedOnly(args));
+      const result = await client.post("/tickets", definedOnly({ ...args, Description: toAteraText(args.Description) }));
       return { created: true, result: compact(result) };
     },
   }),
@@ -228,7 +249,7 @@ export const ticketTools = [
     access: "write",
     input: {
       ticketId: id("Ticket"),
-      comment: z.string().min(1).describe("Comment text"),
+      comment: z.string().min(1).describe("Plain text, line breaks kept (not HTML: <, > and & show as typed)"),
       internal: z.boolean().optional().describe("Internal note (default true)"),
       technicianId: z.number().int().positive().optional().describe("Author technician contact ID"),
       technicianEmail: z.string().email().optional().describe("Author technician email"),
@@ -237,7 +258,7 @@ export const ticketTools = [
       const author = commentAuthor(args, ctx);
       const internal = args.internal ?? true;
       const body = {
-        CommentText: args.comment,
+        CommentText: toAteraText(args.comment),
         TechnicianCommentDetails: definedOnly({ ...author, IsInternal: internal }),
       };
       try {

@@ -46,15 +46,22 @@ export function compact(value: unknown): unknown {
   return value;
 }
 
-/** Keeps only `fields` and shortens long strings: list results must stay small for the model. */
-export function summarize(item: unknown, fields: readonly string[]): unknown {
+/**
+ * Keeps only `fields` and shortens long strings: list results must stay small for the model.
+ * `uncapped` fields are kept whole (the content a tool exists to return, e.g. comment text).
+ */
+export function summarize(
+  item: unknown,
+  fields: readonly string[],
+  uncapped: ReadonlySet<string> = new Set(),
+): unknown {
   if (item === null || typeof item !== "object") return item;
   const source = item as Record<string, unknown>;
   const out: Record<string, unknown> = {};
   for (const field of fields) {
     const v = source[field];
     out[field] =
-      typeof v === "string" && v.length > SUMMARY_STRING_MAX
+      typeof v === "string" && v.length > SUMMARY_STRING_MAX && !uncapped.has(field)
         ? `${v.slice(0, SUMMARY_STRING_MAX)}…`
         : v;
   }
